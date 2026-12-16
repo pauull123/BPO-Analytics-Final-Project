@@ -1,0 +1,15 @@
+variable,type,description,source,transformation,analytical_role
+agent_id,character,Unique agent identifier,Agent-level dataset,No transformation,Identifier; not a predictor
+site,character,BPO site/location label,Agent-level dataset,Trim whitespace,Categorical
+shift,character,Work shift,Agent-level dataset,Trim whitespace,Categorical; Day/Night
+training,character,Training program label,Agent-level dataset,Trim whitespace,Categorical
+tenure_months,numeric,Employee tenure in months,Agent-level dataset,Convert to numeric; missing retained,Continuous
+calls_per_hour,numeric,Calls handled per hour,Agent-level dataset,Convert to numeric; missing retained,Continuous outcome/predictor
+aht_min,numeric,Average handling time in minutes,Agent-level dataset,Convert to numeric; missing retained,Continuous predictor
+csat,numeric,Customer satisfaction score,Agent-level dataset,Convert to numeric; missing retained,Continuous outcome
+qa_flag,character,QA flag category (Yes/No),Agent-level dataset,Trim whitespace; factor in model,Binary classification target
+year,integer,Calendar year,"BSP 2013 Survey of IT-BPO Services, Table 4",Integer; authentic annual period,Time index
+contact_center_employment,integer,Reported contact-center employment,"BSP 2013 Survey of IT-BPO Services, Table 4",Integer; source values retained,Annual time-series outcome
+industry,character,Industry category,BSP survey table,Source label retained,Context
+geography,character,Geographic coverage,BSP survey table,Source label retained,Context
+source,character,Source attribution,BSP survey table,Source label retained,Provenance

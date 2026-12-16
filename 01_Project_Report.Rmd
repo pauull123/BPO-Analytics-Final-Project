@@ -1,0 +1,191 @@
+---
+title: "Industry Statistical Analytics & Predictive Intelligence System for BPO"
+author: "PC25 R Language w/Lab — Group 4.9"
+date: "`r Sys.Date()`"
+output:
+  html_document:
+    toc: true
+    toc_depth: 2
+    number_sections: true
+    theme: readable
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo=TRUE, warning=FALSE, message=FALSE)
+required <- c("dplyr","ggplot2","car","lmtest","forecast")
+missing <- required[!vapply(required, requireNamespace, logical(1), quietly=TRUE)]
+if(length(missing)) stop("Install packages: ",paste(missing,collapse=", "))
+library(dplyr); library(ggplot2)
+agent <- read.csv("../data/bpo_agent_performance_raw.csv", na.strings=c("","NA"))
+industry <- read.csv("../data/philippines_contact_center_employment_2004_2013.csv")
+agent <- agent |> mutate(across(c(site,shift,training,qa_flag),trimws),
+                         across(c(tenure_months,calls_per_hour,aht_min,csat),as.numeric))
+```
+
+# Executive Summary
+
+This report examines two related but analytically separate views of the BPO sector. The agent-level file supports analysis of customer satisfaction, productivity, handling time, training groups, shifts and QA outcomes. A separate Bangko Sentral ng Pilipinas (BSP) annual series supports a historical view of Philippine contact-center employment. These files have different units of analysis and are **not joined**.
+
+The main decision question is: **How can BPO managers use agent-level performance evidence and industry employment trends to support workforce and service-quality planning?**
+
+# Data Sources, Scope and Ethics
+
+1. `bpo_agent_performance_raw.csv`: the group's Milestone 2 dataset, 240 records and nine fields. The source/provenance of this file should be described by the group using its original Milestone 2 documentation.
+2. `philippines_contact_center_employment_2004_2013.csv`: annual employment values transcribed from BSP's *2013 Survey of IT-BPO Services*, Table 4. Cite the BSP source and verify the transcription against the original table before submission.
+
+The datasets have different coverage, units and populations. They are analyzed separately. The BSP series is annual and has only ten observations; it cannot support robust seasonality analysis. Do not interpret the employment trend as current industry conditions. No individual names or direct personal identifiers are included; `agent_id` is treated only as a record identifier.
+
+# Data Cleaning and Quality Audit
+
+```{r quality}
+quality <- data.frame(
+  metric=c("Rows","Columns","Duplicate rows","Missing cells"),
+  value=c(nrow(agent),ncol(agent),sum(duplicated(agent)),sum(is.na(agent)))
+)
+knitr::kable(quality)
+knitr::kable(data.frame(variable=names(agent), class=sapply(agent,function(x) class(x)[1]),
+                        missing=sapply(agent,function(x) sum(is.na(x)))))
+```
+
+Cleaning is conservative: whitespace is trimmed and numeric columns are explicitly converted. Missing values are not replaced with invented values. Each analysis uses complete cases for its own variables. The raw CSV is retained unchanged.
+
+# Exploratory Data Analysis
+
+```{r eda}
+ggplot(agent,aes(csat))+geom_histogram(bins=20,fill="#276DC3")+
+  labs(title="Distribution of CSAT",x="CSAT",y="Agent count")+theme_minimal()
+ggplot(agent,aes(shift,csat,fill=shift))+geom_boxplot(na.rm=TRUE)+
+  labs(title="CSAT by shift",x="Shift",y="CSAT")+theme_minimal()+guides(fill="none")
+ggplot(agent,aes(aht_min,csat))+geom_point()+geom_smooth(method="lm",se=TRUE)+
+  labs(title="AHT and CSAT",x="AHT (minutes)",y="CSAT")+theme_minimal()
+ggplot(industry,aes(year,contact_center_employment))+geom_line()+geom_point()+
+  labs(title="Philippine contact-center employment (BSP annual series)",
+       x="Year",y="Reported employment")+theme_minimal()
+```
+
+# Inferential Statistics
+
+## Welch two-sample t-test
+
+Null hypothesis: mean CSAT is equal between Day and Night shifts. Alternative: the means differ.
+
+```{r ttest}
+tt <- t.test(csat~shift,data=agent)
+tt
+```
+
+Welch's test does not assume equal population variances. Report the test statistic, degrees of freedom, p-value and group means. Statistical significance is not proof that shift assignment causes satisfaction differences.
+
+## One-way ANOVA
+
+Null hypothesis: mean calls per hour is equal across training groups.
+
+```{r anova}
+fit_aov <- aov(calls_per_hour~training,data=agent)
+summary(fit_aov)
+TukeyHSD(fit_aov)
+```
+
+Interpret the omnibus test before pairwise comparisons. Mention assumptions and the observational nature of the dataset.
+
+# Linear Regression and Diagnostics
+
+The continuous outcome is CSAT. Predictors are AHT, tenure and shift.
+
+```{r linear}
+reg <- agent |> select(csat,aht_min,tenure_months,shift) |> na.omit()
+lm_fit <- lm(csat~aht_min+tenure_months+shift,data=reg)
+summary(lm_fit)
+car::vif(lm_fit)
+lmtest::bptest(lm_fit)
+par(mfrow=c(2,2)); plot(lm_fit); par(mfrow=c(1,1))
+```
+
+The fitted model is statistically significant overall (F = 28.83, p = 8.015 × 10^-16) and explains 27.68% of the observed variation in CSAT (adjusted R-squared = 26.72%). Holding the other predictors constant, each one-minute increase in average handling time is associated with a 0.064-point decrease in CSAT (p < 0.001). Each additional month of tenure is associated with a 0.0096-point increase in CSAT (p < 0.001). Compared with the Day shift, the Night shift is associated with a 0.179-point lower CSAT score (p < 0.001). These are conditional associations, not causal effects.
+
+The variance inflation factors are approximately 1.00–1.02, indicating no concerning multicollinearity among the included predictors. The Breusch–Pagan test is not statistically significant (BP = 3.4369, p = 0.329), so this test does not provide evidence of heteroskedasticity. Residual plots should still be reviewed for nonlinearity, influential observations and departures from normality. The model has moderate explanatory power; most CSAT variation remains unexplained.
+
+# Logistic Regression and Model Evaluation
+
+The binary target is `qa_flag` (Yes/No). A seeded 70/30 random split is used. The 0.50 probability threshold is declared in advance. Report class balance, confusion matrix, accuracy, precision, recall and F1. If a denominator is zero, the corresponding metric is undefined and should be reported as NA.
+
+```{r logistic}
+cls <- agent |> filter(qa_flag %in% c("Yes","No")) |>
+  select(qa_flag,aht_min,tenure_months,calls_per_hour,shift,training) |> na.omit() |>
+  mutate(qa_flag=factor(qa_flag,levels=c("No","Yes")))
+table(cls$qa_flag)
+set.seed(20261216)
+idx <- sample(seq_len(nrow(cls)),floor(.70*nrow(cls)))
+train <- cls[idx,]; test <- cls[-idx,]
+model <- glm(qa_flag~aht_min+tenure_months+calls_per_hour+shift+training,
+             data=train,family=binomial())
+prob <- predict(model,newdata=test,type="response")
+pred <- factor(ifelse(prob>=.5,"Yes","No"),levels=c("No","Yes"))
+cm <- table(Predicted=pred,Actual=test$qa_flag)
+cm
+tp<-cm["Yes","Yes"]; tn<-cm["No","No"]; fp<-cm["Yes","No"]; fn<-cm["No","Yes"]
+div0<-function(a,b) if(b==0) NA_real_ else a/b
+precision<-div0(tp,tp+fp); recall<-div0(tp,tp+fn)
+data.frame(accuracy=div0(tp+tn,sum(cm)),precision=precision,recall=recall,
+           F1=div0(2*precision*recall,precision+recall))
+exp(coef(model)) # odds ratios
+```
+
+# ANCOVA / Adjusted Group Comparison
+
+This exploratory ANCOVA compares calls per hour across training groups while adjusting for tenure. The group-by-covariate interaction is checked first; if it is material, the common-slope ANCOVA interpretation is inappropriate.
+
+```{r ancova}
+anc <- agent |> select(calls_per_hour,training,tenure_months) |> na.omit()
+m_int <- lm(calls_per_hour~training*tenure_months,data=anc)
+m_anc <- lm(calls_per_hour~training+tenure_months,data=anc)
+anova(m_anc,m_int)
+car::Anova(m_anc,type=2)
+```
+
+# Time-Series Analysis and Forecasting
+
+The BSP dataset contains ten annual observations (2004–2013). Because it is short and annual, seasonal decomposition is not appropriate. The last two years are held out chronologically. Naive and drift baselines are compared using MAE and RMSE. Any forecast beyond the observed period is illustrative and highly uncertain.
+
+```{r timeseries}
+industry <- industry |> arrange(year)
+stopifnot(!anyDuplicated(industry$year),all(diff(industry$year)==1))
+y <- ts(industry$contact_center_employment,start=min(industry$year),frequency=1)
+train_ts <- window(y,end=max(industry$year)-2); test_ts <- tail(y,2)
+fc_n <- forecast::naive(train_ts,h=2)
+fc_d <- forecast::rwf(train_ts,h=2,drift=TRUE)
+err <- function(fc,actual) c(MAE=mean(abs(actual-fc$mean)),
+                              RMSE=sqrt(mean((actual-fc$mean)^2)))
+rbind(Naive=err(fc_n,test_ts),Drift=err(fc_d,test_ts))
+forecast::rwf(y,h=3,drift=TRUE) |> plot(main="Illustrative BSP employment forecast",
+                                      xlab="Year",ylab="Reported employment")
+```
+
+# Recommendations and Limitations
+
+## Findings-based recommendations
+
+1. **Review shift-level customer experience.** The Day-shift mean CSAT (3.77) is higher than the Night-shift mean (3.58), and Welch's test indicates a statistically significant difference, t = 3.9216, df = 230.6, p = 0.0001161. Managers should review night-shift workload, coaching, escalation support and scheduling conditions before changing staffing policies. The observational result does not establish that shift assignment itself causes the difference.
+2. **Evaluate training effectiveness.** Average calls per hour differs across the three training groups, F(2, 237) = 13.86, p = 2.03 × 10^-6. Tukey comparisons show Program 3 exceeds Program 1 and Program 2, while Program 1 and Program 2 do not differ significantly. The organization could examine Program 3's content and delivery for practices that may be transferable, while checking quality and CSAT outcomes so productivity is not optimized at the expense of service.
+3. **Use the CSAT regression as a monitoring aid, not a causal model.** Higher AHT and Night shift status are associated with lower CSAT, while longer tenure is associated with higher CSAT. The model explains about 27.7% of CSAT variation, so managers should combine these indicators with additional operational and customer-context information.
+4. **Do not deploy the current QA classifier as an automated decision tool.** On the holdout set, accuracy is 76.06%, precision is 40.00%, recall is 12.50%, and F1 is 19.05%. It detects only 2 of 16 actual QA-flagged cases. An all-negative baseline would achieve 77.46% accuracy on this test set, so the fitted classifier does not outperform that simple baseline on accuracy. More representative data, class-sensitive evaluation and threshold tuning would be needed before operational use.
+5. **Treat the employment forecast as exploratory context only.** The drift baseline has lower error than the naive baseline on the two-year holdout (MAE 4,735.86; RMSE 5,480.70, compared with naive MAE 76,136.50; RMSE 79,130.96). However, this comparison uses only two test observations from a ten-year annual series. It is not sufficient for a reliable long-range workforce forecast.
+
+These recommendations are intended as decision-support prompts. Any operational change should be tested and monitored using more recent, representative data.
+
+Key limitations:
+- The agent CSV's original collection method, sampling frame and time coverage must be verified from Milestone 2 materials.
+- The BSP series is a historical annual aggregate with ten observations, not current monthly call-center activity.
+- The two datasets cannot be merged at agent level; they have different units of analysis.
+- Small samples, missing values, class imbalance and model assumptions may affect estimates.
+- Predictive associations do not establish causality.
+- Forecasts extrapolating from ten annual values are uncertain and should not drive operational staffing decisions alone.
+
+# References and Data Attribution
+
+- **Agent-level performance dataset:** Group-provided Milestone 2 file, `bpo_agent_performance.csv`. Before submission, complete this entry using the original Milestone 2 documentation: identify the original author/organization, collection method, sampling frame, time coverage, access location and any license or permission terms. Do not claim that the file is public or representative unless the source documentation establishes this.
+- **Historical employment series:** Bangko Sentral ng Pilipinas (BSP), *2013 Survey of IT-BPO Services*, Table 4 (as transcribed into `philippines_contact_center_employment_2004_2013.csv`). Verify each annual value against the original BSP table and add the exact report URL, publication details and access date before submission. The series is a historical annual aggregate and should not be described as current industry employment.
+
+# Reproducibility
+
+Run from the project root after installing packages listed in `README.md`. Knit this file from the `reports/` directory or set the working directory to the project root. All reported statistics and plots are generated by R code; do not manually edit results.
